@@ -52,8 +52,7 @@ class LocalAiConversationEntity(LocalAiEntity, conversation.ConversationEntity):
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
         """Process the user input and call the API."""
-        LOGGER.debug("Received user input: %s", user_input)
-        LOGGER.debug("Initial chat log: %s", chat_log)
+        LOGGER.debug("Processing conversation %s", user_input.conversation_id)
         options = self.subentry.data
         system_prompt = options.get(CONF_PROMPT)
 
@@ -61,7 +60,6 @@ class LocalAiConversationEntity(LocalAiEntity, conversation.ConversationEntity):
 
         llm_apis = options.get(CONF_LLM_HASS_API, [])
         llm_apis = [api for api in llm_apis if api in hass_apis]
-        LOGGER.debug("System prompt: %s", system_prompt)
         LOGGER.debug("LLM APIs available: %s", llm_apis)
 
         try:

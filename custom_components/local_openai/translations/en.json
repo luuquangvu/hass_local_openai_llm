@@ -8,14 +8,38 @@
           "base_url": "Server URL",
           "api_key": "API key"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Local OpenAI Server",
+        "data": {
+          "server_name": "Server Name",
+          "base_url": "Server URL",
+          "api_key": "API key"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate Local OpenAI Server",
+        "description": "Update the credentials for this server.",
+        "data": {
+          "server_name": "Server Name",
+          "base_url": "Server URL",
+          "api_key": "API key"
+        },
+        "data_description": {
+          "base_url": "The base URL of the OpenAI-compatible server, including the /v1 path.",
+          "api_key": "Optional API key if the server requires one."
+        }
       }
     },
     "error": {
       "cannot_connect": "Could not communicate with the server",
+      "invalid_auth": "Invalid API key",
       "unknown": "An unknown error occurred"
     },
     "abort": {
-      "already_configured": "Already configured"
+      "already_configured": "Already configured",
+      "reauth_successful": "Reauthentication successful",
+      "reconfigure_successful": "Reconfiguration successful"
     }
   },
   "config_subentries": {
@@ -24,6 +48,7 @@
         "user": {
           "title": "Configure the new conversation agent",
           "data": {
+            "name": "Name",
             "model": "Model",
             "prompt": "System Prompt",
             "llm_hass_api": "Tool Providers",
@@ -42,6 +67,7 @@
         "reconfigure": {
           "title": "Reconfigure the conversation agent",
           "data": {
+            "name": "Name",
             "model": "Model",
             "prompt": "System Prompt",
             "llm_hass_api": "Tool Providers",
@@ -73,6 +99,7 @@
         "user": {
           "title": "Configure the new AI task agent",
           "data": {
+            "name": "Name",
             "model": "Model",
             "generate_data": "Generate data based on instructions",
             "generate_image": "Generate images based on instructions",
@@ -89,6 +116,7 @@
         "reconfigure": {
           "title": "Reconfigure the AI task agent",
           "data": {
+            "name": "Name",
             "model": "Model",
             "generate_data": "Generate data based on instructions",
             "generate_image": "Generate images based on instructions",
@@ -115,6 +143,7 @@
     }
   },
   "exceptions": {
+    "attachment_too_large": "Attachment is too large. Maximum allowed size is {max_size_mb} MB.",
     "unsupported_attachment_type": "This model does not support the attached file type."
   }
 }

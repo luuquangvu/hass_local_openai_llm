@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import probatio as vol
@@ -14,6 +15,8 @@ else:
         import voluptuous as vol
 
 from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
@@ -27,7 +30,8 @@ from homeassistant.const import (
     CONF_NAME,
     CONF_PROMPT,
 )
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers import llm
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.selector import (
@@ -38,10 +42,20 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     TemplateSelector,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
-from openai import AsyncOpenAI, OpenAIError
+from openai import (
+    APIConnectionError,
+    AsyncOpenAI,
+    AuthenticationError,
+    NotFoundError,
+    OpenAIError,
+)
 
 from .const import (
+    API_KEY_PLACEHOLDER,
     DOMAIN,
     LOGGER,
     RECOMMENDED_CONVERSATION_OPTIONS,
@@ -49,6 +63,39 @@ from .const import (
     LocalAiConfigKey,
     LocalAiSubentryType,
 )
+
+DEFAULT_SERVER_NAME = "Local LLM Server"
+
+
+def _normalize_base_url(base_url: object) -> str:
+    """Strip whitespace and trailing slashes from a server base URL."""
+    return str(base_url).strip().rstrip("/")
+
+
+def _server_schema() -> vol.Schema:
+    """Return the schema for configuring an OpenAI-compatible server."""
+    return vol.Schema(
+        {
+            vol.Required(LocalAiConfigKey.SERVER_NAME, default=DEFAULT_SERVER_NAME): str,
+            vol.Required(LocalAiConfigKey.BASE_URL): str,
+            vol.Optional(CONF_API_KEY): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            ),
+        }
+    )
+
+
+async def _async_validate_connection(hass: HomeAssistant, base_url: str, api_key: str) -> None:
+    """Validate that an OpenAI-compatible server is reachable."""
+    client = AsyncOpenAI(
+        base_url=base_url,
+        api_key=api_key or API_KEY_PLACEHOLDER,
+        http_client=get_async_client(hass),
+    )
+    try:
+        await client.models.list(timeout=TIMEOUT)
+    except NotFoundError:
+        LOGGER.warning("The server does not expose the models endpoint; skipping model validation")
 
 
 class LocalAiConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -71,47 +118,102 @@ class LocalAiConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, object] | None = None
     ) -> ConfigFlowResult:
         """Handle the initial config flow step."""
-        LOGGER.debug("Config flow: step_user, input: %s", user_input)
-        errors = {}
+        return await self._async_step_server(user_input, "user")
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, object] | None = None
+    ) -> ConfigFlowResult:
+        """Handle reconfiguration of the server connection."""
+        return await self._async_step_server(user_input, "reconfigure")
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Handle reauthentication after an authentication failure."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, object] | None = None
+    ) -> ConfigFlowResult:
+        """Handle confirmation of new credentials during reauthentication."""
+        return await self._async_step_server(user_input, "reauth_confirm")
+
+    @callback
+    def _async_abort_duplicate_servers(self, normalized_url: str) -> None:
+        """Abort when another entry already points at the same server URL."""
+        current_entry_id = self.context.get("entry_id")
+        for entry in self._async_current_entries(include_ignore=False):
+            if entry.entry_id == current_entry_id:
+                continue
+            stored_url = entry.data.get(LocalAiConfigKey.BASE_URL)
+            if stored_url is None:
+                continue
+            if _normalize_base_url(stored_url) == normalized_url:
+                raise AbortFlow("already_configured")
+
+    async def _async_step_server(
+        self, user_input: dict[str, object] | None, step_id: str
+    ) -> ConfigFlowResult:
+        """Handle a server configuration form for user, reconfigure, or reauth."""
+        errors: dict[str, str] = {}
+        entry: ConfigEntry | None = None
+        if self.source == SOURCE_REAUTH:
+            entry = self._get_reauth_entry()
+        elif self.source == SOURCE_RECONFIGURE:
+            entry = self._get_reconfigure_entry()
+
         if user_input is not None:
-            self._async_abort_entries_match(user_input)
+            normalized_url = _normalize_base_url(user_input[LocalAiConfigKey.BASE_URL])
+            user_input = {
+                **user_input,
+                LocalAiConfigKey.BASE_URL: normalized_url,
+            }
+            self._async_abort_duplicate_servers(normalized_url)
+            existing = await self.async_set_unique_id(normalized_url)
+            if entry is None or existing is None or existing.entry_id != entry.entry_id:
+                self._abort_if_unique_id_configured()
+
             LOGGER.debug(
-                f"Initialising OpenAI client with base_url: {user_input[LocalAiConfigKey.BASE_URL]}"
+                "Validating server connection: %s",
+                user_input[LocalAiConfigKey.BASE_URL],
             )
-
             try:
-                base_url = user_input.get(LocalAiConfigKey.BASE_URL)
                 api_key = user_input.get(CONF_API_KEY, "")
-                client = AsyncOpenAI(
-                    base_url=str(base_url) if base_url is not None else None,
-                    api_key=str(api_key) if api_key is not None else "",
-                    http_client=get_async_client(self.hass),
+                await _async_validate_connection(
+                    self.hass,
+                    normalized_url,
+                    str(api_key) if api_key is not None else "",
                 )
-
-                LOGGER.debug("Retrieving model list to ensure server is accessible")
-                await client.with_options(timeout=TIMEOUT).models.list()
-            except OpenAIError as err:
-                LOGGER.exception(f"OpenAI Error: {err}")
+            except AuthenticationError:
+                errors["base"] = "invalid_auth"
+            except (APIConnectionError, OpenAIError):
                 errors["base"] = "cannot_connect"
-            except Exception as err:
-                LOGGER.exception(f"Unexpected exception: {err}")
+            except Exception:
+                LOGGER.exception("Unexpected exception validating server connection")
                 errors["base"] = "unknown"
             else:
-                LOGGER.debug("Server connection verified")
-                return self.async_create_entry(
-                    title=f"{user_input.get(LocalAiConfigKey.SERVER_NAME, 'Local LLM Server')}",
-                    data=user_input,
-                )
+                title = str(user_input.get(LocalAiConfigKey.SERVER_NAME, DEFAULT_SERVER_NAME))
+                if entry is not None:
+                    if entry.update_listeners:
+                        return self.async_update_and_abort(
+                            entry,
+                            unique_id=normalized_url,
+                            title=title,
+                            data_updates=user_input,
+                        )
+                    return self.async_update_reload_and_abort(
+                        entry,
+                        unique_id=normalized_url,
+                        title=title,
+                        data_updates=user_input,
+                    )
+                return self.async_create_entry(title=title, data=user_input)
+
+        suggested_values: Mapping[str, Any] | None = user_input
+        if suggested_values is None and entry is not None:
+            suggested_values = entry.data
 
         return self.async_show_form(
-            step_id="user",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(LocalAiConfigKey.SERVER_NAME, default="Local LLM Server"): str,
-                    vol.Required(LocalAiConfigKey.BASE_URL): str,
-                    vol.Optional(CONF_API_KEY): str,
-                }
-            ),
+            step_id=step_id,
+            data_schema=self.add_suggested_values_to_schema(_server_schema(), suggested_values),
             errors=errors,
         )
 
@@ -155,7 +257,10 @@ class ConversationFlowHandler(LocalAiSubentryFlowHandler):
                 )
                 for model in response.data
             ]
-            LOGGER.debug("Found models: %s", downloaded_models)
+            LOGGER.debug("Found %s models", len(downloaded_models))
+        except NotFoundError:
+            LOGGER.warning("The server does not expose the models endpoint; no models to select")
+            downloaded_models = []
         except OpenAIError as err:
             LOGGER.exception(f"OpenAI Error retrieving models list: {err}")
             downloaded_models = []
@@ -305,6 +410,9 @@ class AITaskDataFlowHandler(LocalAiSubentryFlowHandler):
                 )
                 for model in response.data
             ]
+        except NotFoundError:
+            LOGGER.warning("The server does not expose the models endpoint; no models to select")
+            downloaded_models = []
         except OpenAIError as err:
             LOGGER.exception(f"OpenAI Error retrieving models list: {err}")
             downloaded_models = []

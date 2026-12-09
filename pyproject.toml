@@ -7,16 +7,35 @@ requires-python = ">=3.14.2"
 dependencies = [
   "demoji",
   "homeassistant>=2026.11.0",
-  "openai",
+  "openai>=3.26,<4",
   "pylatexenc",
   "webcolors",
 ]
 
-[dependency-groups]
-dev = ["interrogate", "orjson", "prek", "pyright", "ruff", "ty"]
-
 [project.urls]
 Repository = "https://github.com/luuquangvu/hass_local_openai_llm"
+
+[dependency-groups]
+dev = [
+  "gazetteer-matcher",
+  "hassil",
+  "home-assistant-intents",
+  "interrogate",
+  "orjson",
+  "prek",
+  "pyright",
+  "pytest",
+  "pytest-homeassistant",
+  "ruff",
+  "ty",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-p no:respx"
+pythonpath = ["."]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
@@ -24,23 +43,23 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = [
-  "B",   # flake8-bugbear
+  "B",  # flake8-bugbear
   "C4",  # flake8-comprehensions
-  "D",   # pydocstyle
-  "E",   # pycodestyle errors
-  "F",   # pyflakes
-  "G",   # flake8-logging-format
-  "I",   # isort
-  "LOG", # flake8-logging
-  "N",   # pep8-naming
-  "PIE", # flake8-pie
+  "D",  # pydocstyle
+  "E",  # pycodestyle errors
+  "F",  # pyflakes
+  "G",  # flake8-logging-format
+  "I",  # isort
+  "LOG",  # flake8-logging
+  "N",  # pep8-naming
+  "PIE",  # flake8-pie
   "PT",  # flake8-pytest-style
-  "RET", # flake8-return
-  "RUF", # ruff-specific rules
-  "SIM", # flake8-simplify
-  "TID", # flake8-tidy-imports
+  "RET",  # flake8-return
+  "RUF",  # ruff-specific rules
+  "SIM",  # flake8-simplify
+  "TID",  # flake8-tidy-imports
   "UP",  # pyupgrade
-  "W",   # pycodestyle warnings
+  "W",  # pycodestyle warnings
 ]
 
 [tool.ruff.lint.pydocstyle]
@@ -57,4 +76,4 @@ reportUnreachable = "warning"
 [tool.interrogate]
 fail-under = 100
 ignore-nested-functions = true
-exclude = ["scratch"]
+exclude = ["scratch", "tests"]

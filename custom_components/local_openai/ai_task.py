@@ -74,7 +74,6 @@ class LocalAITaskEntity(
             raise HomeAssistantError("Last content in chat log is not an AssistantContent")
 
         text = (chat_log.content[-1].content or "").strip()
-        LOGGER.debug("Raw text content from LLM for GenDataTask: %s", text)
 
         if not task.structure:
             return ai_task.GenDataTaskResult(
@@ -83,7 +82,6 @@ class LocalAITaskEntity(
             )
         try:
             data = orjson.loads(text)
-            LOGGER.debug("Structured data from LLM for GenDataTask: %s", data)
         except orjson.JSONDecodeError as err:
             LOGGER.error("Failed to parse structured response from LLM: %s", err)
             raise HomeAssistantError("Error with structured response") from err
@@ -115,7 +113,6 @@ class LocalAITaskEntity(
             native = getattr(content, "native", None)
             if isinstance(native, ImageGenerationCall) and native.result:
                 image_call = native
-                LOGGER.debug("ImageGenerationCall object: %s", image_call)
                 break
 
         if image_call is None or image_call.result is None:

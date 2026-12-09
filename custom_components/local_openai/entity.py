@@ -31,7 +31,14 @@ from openai.types.responses.tool_param import ImageGeneration
 from openai.types.shared_params import ResponseFormatJSONSchema
 
 from . import LocalAiConfigEntry
-from .const import DOMAIN, LOGGER, MAX_TOOL_ITERATIONS, LocalAiConfigKey
+from .const import (
+    CHAT_TIMEOUT,
+    DOMAIN,
+    IMAGE_TIMEOUT,
+    LOGGER,
+    MAX_TOOL_ITERATIONS,
+    LocalAiConfigKey,
+)
 from .helpers import (
     _convert_completion_messages_to_response_input,
     _convert_content_to_chat_message,
@@ -82,6 +89,7 @@ class LocalAiEntity(Entity):
         strip_emphasis = bool(options.get(LocalAiConfigKey.STRIP_EMPHASIS))
         strip_latex = bool(options.get(LocalAiConfigKey.STRIP_LATEX))
         if structure is not None:
+            strip_emojis = False
             strip_emphasis = False
             strip_latex = False
         raw_temp = options.get(LocalAiConfigKey.TEMPERATURE, 1)
@@ -149,6 +157,7 @@ class LocalAiEntity(Entity):
                             prompt_cache_key=chat_log.conversation_id,
                             response_format=response_format,
                             stream=True,
+                            timeout=CHAT_TIMEOUT,
                         )
                     else:
                         result_stream = await client.chat.completions.create(
@@ -159,6 +168,7 @@ class LocalAiEntity(Entity):
                             prompt_cache_key=chat_log.conversation_id,
                             response_format=response_format,
                             stream=True,
+                            timeout=CHAT_TIMEOUT,
                         )
                 elif tools:
                     result_stream = await client.chat.completions.create(
@@ -169,6 +179,7 @@ class LocalAiEntity(Entity):
                         parallel_tool_calls=parallel_tool_calls,
                         prompt_cache_key=chat_log.conversation_id,
                         stream=True,
+                        timeout=CHAT_TIMEOUT,
                     )
                 else:
                     result_stream = await client.chat.completions.create(
@@ -178,6 +189,7 @@ class LocalAiEntity(Entity):
                         parallel_tool_calls=parallel_tool_calls,
                         prompt_cache_key=chat_log.conversation_id,
                         stream=True,
+                        timeout=CHAT_TIMEOUT,
                     )
             except openai.OpenAIError as err:
                 LOGGER.error("Error requesting response from API: %s", err)
@@ -197,12 +209,24 @@ class LocalAiEntity(Entity):
                         is not None
                     ]
                 )
+            except openai.OpenAIError as err:
+                LOGGER.error("Error handling API response: %s", err)
+                raise HomeAssistantError(f"Error handling API response: {err}") from err
+            except HomeAssistantError:
+                raise
             except Exception as err:
                 LOGGER.exception("Error handling API response: %s", err)
-                break
+                raise HomeAssistantError("Error handling API response") from err
 
             if not chat_log.unresponded_tool_results:
                 break
+
+        if chat_log.unresponded_tool_results:
+            LOGGER.warning(
+                "Maximum tool iterations (%s) reached with unresolved tool results",
+                MAX_TOOL_ITERATIONS,
+            )
+            raise HomeAssistantError("Maximum tool iterations reached")
 
     async def _async_handle_image_response(
         self,
@@ -235,16 +259,15 @@ class LocalAiEntity(Entity):
                         output_format="png",
                     )
                 ],
+                timeout=IMAGE_TIMEOUT,
             )
         except openai.OpenAIError as err:
             LOGGER.error("Error requesting image response from API: %s", err)
             raise HomeAssistantError(f"Error talking to API: {err}") from err
 
-        LOGGER.debug("Received image response from API: %s", response)
         raw_text_output = getattr(response, "output_text", None)
         text_output: str | None = str(raw_text_output).strip() if raw_text_output else None
 
-        LOGGER.debug("Extracted text_output before filtering: %s", text_output)
         if strip_emojis and text_output:
             text_output = await _strip_emojis(text_output)
         if strip_latex and text_output:
@@ -255,8 +278,6 @@ class LocalAiEntity(Entity):
         if text_output:
             text_output = text_output.strip() or None
 
-        LOGGER.debug("Final text_output after filtering: %s", text_output)
-
         image_call: ImageGenerationCall | None = None
         for item in response.output or ():
             if isinstance(item, ImageGenerationCall):
@@ -264,6 +285,12 @@ class LocalAiEntity(Entity):
                     image_call = item
                 else:
                     item.result = None
+
+        LOGGER.debug(
+            "Image response resolved: has_image=%s, has_text=%s",
+            image_call is not None,
+            text_output is not None,
+        )
 
         if image_call is None and text_output is None:
             raise HomeAssistantError("No image response returned from API")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib
+import inspect
 import mimetypes
 import re
 import unicodedata
@@ -57,8 +58,16 @@ else:
 
 try:
     from probatio import to_openapi as convert
+
+    _OPENAPI_CONVERTER_SUPPORTS_VERSION = True
 except ImportError:
     convert = importlib.import_module("voluptuous_openapi").convert
+    try:
+        _OPENAPI_CONVERTER_SUPPORTS_VERSION = (
+            "openapi_version" in inspect.signature(convert).parameters
+        )
+    except (TypeError, ValueError):
+        _OPENAPI_CONVERTER_SUPPORTS_VERSION = False
 
 from pylatexenc.latex2text import LatexNodes2Text
 
@@ -71,7 +80,9 @@ from .const import (
     GEMINI_MIME_TYPES_SUPPORTED,
     LATEX_MATH_SPAN,
     LOGGER,
+    MAX_ATTACHMENT_SIZE,
     MAX_EMPHASIS_MARKER_LEN,
+    MAX_STREAM_HOLD,
     THINK_CLOSE_TAG,
     THINK_OPEN_TAG,
 )
@@ -92,11 +103,89 @@ async def _strip_emojis(text: str) -> str:
 _LATEX_CONVERTER = LatexNodes2Text(keep_comments=True, keep_braced_groups=True)
 
 
+_MATH_OPENING_CHARS = frozenset("+-*=^_\\")
+_MATH_OPERATOR_CHARS = frozenset("/<>")
+_MATH_EVIDENCE_CHARS = frozenset("+-*/=<>^_\\!%")
+
+_CURRENCY_AMOUNT_PATTERN = r"\$\d+(?:,\d{3})*(?:\.\d+)?"
+_CURRENCY_AMOUNT_CONTENT_PATTERN = r"\d+(?:,\d{3})*(?:\.\d+)?"
+_CURRENCY_AMOUNT_CONTENT = re.compile(_CURRENCY_AMOUNT_CONTENT_PATTERN)
+_CURRENCY_RANGE_PATTERN = re.compile(
+    rf"{_CURRENCY_AMOUNT_PATTERN}\s*[-\u2013\u2014]\s*{_CURRENCY_AMOUNT_PATTERN}"
+)
+# A span is currency-like when it is an amount optionally followed only by
+# currency/range punctuation, e.g. "$5", "$5.99", "$5-$", "$5+$" or "$5->$".
+# Anything with a trailing operand (e.g. "$5/2$", "$5x$" or "$5<2$") is math.
+_CURRENCY_LIKE_CONTENT = re.compile(rf"^{_CURRENCY_AMOUNT_CONTENT_PATTERN}\s*[^\w\s]*\s*$")
+
+
+def _has_math_operand(content: str) -> bool:
+    """Return True when a numeric span contains a math operator or coefficient."""
+    amount = _CURRENCY_AMOUNT_CONTENT.match(content)
+    if amount is None:
+        return False
+
+    remainder = content[amount.end() :]
+    if remainder and remainder[0].isalpha():
+        return True
+
+    return any(char in remainder for char in _MATH_EVIDENCE_CHARS)
+
+
+def _is_math_span(match: re.Match[str], text: str) -> bool:
+    """Return True when a regex match is a genuine math span, not currency."""
+    span = match.group(0)
+    if span.startswith(("$$", "\\(", "\\[")):
+        return True
+
+    content = span[1:-1]
+    if not content:
+        return True
+
+    if "\\" not in content:
+        if _CURRENCY_LIKE_CONTENT.match(content):
+            return False
+        if content[0].isdigit() and not _has_math_operand(content):
+            return False
+
+    end = match.end()
+    return not (end < len(text) and text[end].isdigit())
+
+
+def _is_possible_math_opener(text: str, amount_end: int) -> bool:
+    """Return True when a dollar amount may start a LaTeX math span."""
+    remainder = text[amount_end:].lstrip()
+    if not remainder:
+        return True
+
+    first = remainder[0]
+    if first in _MATH_OPENING_CHARS:
+        return True
+    if first in _MATH_OPERATOR_CHARS:
+        if len(remainder) == 1:
+            return True
+        return remainder[1].isdigit() or remainder[1] == "\\"
+    return first.isalpha() and len(remainder) > 1 and remainder[1] in _MATH_EVIDENCE_CHARS
+
+
 def _mask_currencies(text: str) -> tuple[str, list[str]]:
     """Mask currency occurrences in text to avoid LaTeX math collisions."""
     currencies: list[str] = []
+    math_spans = [
+        (match.start(), match.end())
+        for match in LATEX_MATH_SPAN.finditer(text)
+        if _is_math_span(match, text)
+    ]
+    range_spans = [(match.start(), match.end()) for match in _CURRENCY_RANGE_PATTERN.finditer(text)]
 
     def mask_currency(match: re.Match[str]) -> str:
+        start = match.start()
+        in_range = any(range_start <= start < range_end for range_start, range_end in range_spans)
+        if not in_range:
+            if any(span_start <= start < span_end for span_start, span_end in math_spans):
+                return match.group(0)
+            if _is_possible_math_opener(text, match.end()):
+                return match.group(0)
         currencies.append(match.group(0))
         return f"{CURRENCY_PLACEHOLDER_PREFIX}{len(currencies) - 1}{CURRENCY_PLACEHOLDER_SUFFIX}"
 
@@ -118,8 +207,9 @@ def _sync_latex_to_text(text: str) -> str:
     masked, currencies = _mask_currencies(text)
 
     def replace(match: re.Match[str]) -> str:
-        span = match.group(0)
-        return _LATEX_CONVERTER.latex_to_text(span)
+        if not _is_math_span(match, masked):
+            return match.group(0)
+        return _LATEX_CONVERTER.latex_to_text(match.group(0))
 
     converted = LATEX_MATH_SPAN.sub(replace, masked)
     return _unmask_currencies(converted, currencies)
@@ -156,6 +246,26 @@ def _should_strip_emphasis(inner: str, previous: str, following: str) -> bool:
     return True
 
 
+def _is_escaped_marker(text: str, start: int) -> bool:
+    """Return True when the emphasis marker at start is backslash-escaped."""
+    return start > 0 and text[start - 1] == "\\"
+
+
+def _is_multiplication_star(marker: str, marker_len: int, previous: str, following: str) -> bool:
+    """Return True when a single star sits between two word characters."""
+    return (
+        marker == "*"
+        and marker_len == 1
+        and _is_word_character(previous)
+        and _is_word_character(following)
+    )
+
+
+def _is_dunder_identifier(marker: str, marker_len: int, inner: str) -> bool:
+    """Return True when double underscores wrap a Python identifier."""
+    return marker == "_" and marker_len == 2 and inner.isidentifier()
+
+
 def _sync_strip_emphasis_markers(text: str) -> str:
     """Synchronous helper to strip markdown emphasis markers."""
     length = len(text)
@@ -179,12 +289,22 @@ def _sync_strip_emphasis_markers(text: str) -> str:
             prev_char = text[start - 1] if start > 0 else ""
             char_after_open = text[idx] if idx < length else ""
 
+            if _is_escaped_marker(text, start):
+                out.append(text[start:idx])
+                i = idx
+                continue
+
             if not char_after_open or char_after_open.isspace():
                 out.append(text[start:idx])
                 i = idx
                 continue
 
             if marker == "_" and _is_word_character(prev_char):
+                out.append(text[start:idx])
+                i = idx
+                continue
+
+            if _is_multiplication_star(marker, marker_len, prev_char, char_after_open):
                 out.append(text[start:idx])
                 i = idx
                 continue
@@ -196,6 +316,11 @@ def _sync_strip_emphasis_markers(text: str) -> str:
                 char_before_close = text[closing_idx - 1] if closing_idx > idx else ""
                 follow_idx = closing_idx + marker_len
                 following_char = text[follow_idx] if follow_idx < length else ""
+
+                if _is_dunder_identifier(marker, marker_len, inner):
+                    out.append(text[start:idx])
+                    i = idx
+                    continue
 
                 if (
                     not char_before_close.isspace()
@@ -241,6 +366,10 @@ def _consume_emphasis(buffer: str, flush: bool = False) -> tuple[str, str]:
             prev_char = buffer[start - 1] if start > 0 else ""
             char_after_open = buffer[idx] if idx < length else ""
 
+            if _is_escaped_marker(buffer, start):
+                i = idx
+                continue
+
             if not char_after_open:
                 unclosed_idx = start
                 break
@@ -250,6 +379,10 @@ def _consume_emphasis(buffer: str, flush: bool = False) -> tuple[str, str]:
                 continue
 
             if marker == "_" and _is_word_character(prev_char):
+                i = idx
+                continue
+
+            if _is_multiplication_star(marker, marker_len, prev_char, char_after_open):
                 i = idx
                 continue
 
@@ -264,7 +397,16 @@ def _consume_emphasis(buffer: str, flush: bool = False) -> tuple[str, str]:
         i += 1
 
     if unclosed_idx is not None:
-        return _sync_strip_emphasis_markers(buffer[:unclosed_idx]), buffer[unclosed_idx:]
+        if len(buffer) - unclosed_idx > MAX_STREAM_HOLD:
+            return _sync_strip_emphasis_markers(buffer), ""
+        hold_start = unclosed_idx - 1 if unclosed_idx > 0 else unclosed_idx
+        return (
+            _sync_strip_emphasis_markers(buffer[:hold_start]),
+            buffer[hold_start:],
+        )
+
+    if buffer[-1] == "\\" or buffer[-1].isalnum():
+        return _sync_strip_emphasis_markers(buffer[:-1]), buffer[-1:]
 
     return _sync_strip_emphasis_markers(buffer), ""
 
@@ -296,6 +438,20 @@ def _consume_dollar_latex(buffer: str) -> tuple[str, str] | None:
     )
 
 
+def _find_unmatched_latex_opener(buffer: str) -> int | None:
+    """Return the index of the last unmatched display or inline LaTeX opener."""
+    last_unmatched: int | None = None
+    for opener, closer in (("\\[", "\\]"), ("\\(", "\\)")):
+        opener_idx = buffer.rfind(opener)
+        if opener_idx == -1:
+            continue
+        if buffer.find(closer, opener_idx + len(opener)) == -1 and (
+            last_unmatched is None or opener_idx > last_unmatched
+        ):
+            last_unmatched = opener_idx
+    return last_unmatched
+
+
 def _consume_latex(buffer: str, flush: bool = False) -> tuple[str, str]:
     """Check the buffer for incomplete LaTeX patterns.
 
@@ -306,10 +462,21 @@ def _consume_latex(buffer: str, flush: bool = False) -> tuple[str, str]:
 
     if buffer.count("$$") % 2 != 0:
         last_double = buffer.rfind("$$")
+        if len(buffer) - last_double > MAX_STREAM_HOLD:
+            return buffer, ""
         return buffer[:last_double], buffer[last_double:]
 
     if (result := _consume_dollar_latex(buffer)) is not None:
+        _, held = result
+        if len(held) > MAX_STREAM_HOLD:
+            return buffer, ""
         return result
+
+    opener_idx = _find_unmatched_latex_opener(buffer)
+    if opener_idx is not None:
+        if len(buffer) - opener_idx > MAX_STREAM_HOLD:
+            return buffer, ""
+        return buffer[:opener_idx], buffer[opener_idx:]
 
     if match := re.search(r"(\\[a-zA-Z]*)$", buffer):
         start_index = match.start(1)
@@ -368,11 +535,38 @@ def _clean_and_sort_schema(schema: object) -> object:
     return cleaned
 
 
+_SCHEMA_NAME_INVALID_CHARS = re.compile(r"[^a-zA-Z0-9_-]+")
+
+
+def _sanitize_schema_name(name: str) -> str:
+    """Sanitize a free-form name into a valid json_schema name."""
+    sanitized = _SCHEMA_NAME_INVALID_CHARS.sub("_", name.strip())[:64]
+    return sanitized or "response"
+
+
+def _convert_schema(
+    schema: object,
+    custom_serializer: Callable[[object], object] | None,
+) -> dict[str, object]:
+    """Convert a schema to OpenAPI 3.1 when the converter supports it."""
+    if _OPENAPI_CONVERTER_SUPPORTS_VERSION:
+        converted = convert(
+            schema,
+            custom_serializer=custom_serializer,
+            openapi_version="3.1.0",
+        )
+    else:
+        converted = convert(schema, custom_serializer=custom_serializer)
+    return converted if isinstance(converted, dict) else {}
+
+
 def _adjust_schema(schema: dict[str, object]) -> None:
     """Adjust the schema to be compatible with OpenRouter API."""
     if schema.get("type") == "object":
         if "properties" not in schema:
             return
+
+        schema.setdefault("additionalProperties", False)
 
         if "required" not in schema:
             schema["required"] = []
@@ -405,10 +599,10 @@ def _format_structured_output(
 ) -> JSONSchema:
     """Format the schema to be compatible with OpenRouter API."""
     result: JSONSchema = {
-        "name": name.strip(),
+        "name": _sanitize_schema_name(name),
         "strict": True,
     }
-    result_schema = convert(
+    result_schema = _convert_schema(
         schema,
         custom_serializer=(llm_api.custom_serializer if llm_api else llm.selector_serializer),
     )
@@ -427,7 +621,7 @@ def _format_tool(
     custom_serializer: Callable[[object], object] | None,
 ) -> ChatCompletionFunctionToolParam:
     """Format tool specification."""
-    raw_parameters = convert(tool.parameters, custom_serializer=custom_serializer)
+    raw_parameters = _convert_schema(tool.parameters, custom_serializer)
     cleaned_parameters = _clean_and_sort_schema(raw_parameters)
     parameters: dict[str, object] = (
         cleaned_parameters if isinstance(cleaned_parameters, dict) else {}
@@ -571,6 +765,14 @@ def b64_file(file_path: Path) -> str:
     """Retrieve the base64 encoded file contents."""
     if not file_path.is_file():
         raise HomeAssistantError(f"Attachment file not found: {file_path}")
+    if file_path.stat().st_size > MAX_ATTACHMENT_SIZE:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="attachment_too_large",
+            translation_placeholders={
+                "max_size_mb": str(MAX_ATTACHMENT_SIZE // (1024 * 1024)),
+            },
+        )
     return base64.b64encode(file_path.read_bytes()).decode("utf-8")
 
 
@@ -613,6 +815,7 @@ async def _convert_content_to_chat_message(
                     or mimetypes.guess_type(str(attachment.path))[0]
                     or "application/octet-stream"
                 )
+                mime_type = mime_type.lower().split(";", 1)[0].strip()
 
                 if not _attachment_supported(mime_type):
                     LOGGER.debug(
@@ -747,6 +950,17 @@ async def _transform_stream(
         if (reasoning := getattr(delta, "reasoning_content", None)) is not None:
             chunk["thinking_content"] = reasoning
 
+        if delta.tool_calls:
+            for tool_call in delta.tool_calls:
+                index = tool_call.index
+                while len(pending_tool_calls) <= index:
+                    pending_tool_calls.append({"name": "", "args": ""})
+                if tool_call.function:
+                    if tool_call.function.name:
+                        pending_tool_calls[index]["name"] += tool_call.function.name
+                    if tool_call.function.arguments:
+                        pending_tool_calls[index]["args"] += tool_call.function.arguments
+
         if choice.finish_reason and pending_tool_calls:
             chunk["tool_calls"] = [
                 llm.ToolInput(
@@ -759,17 +973,6 @@ async def _transform_stream(
                 if tool_call["name"].strip()
             ]
             pending_tool_calls = []
-
-        if delta.tool_calls:
-            for tool_call in delta.tool_calls:
-                index = tool_call.index
-                while len(pending_tool_calls) <= index:
-                    pending_tool_calls.append({"name": "", "args": ""})
-                if tool_call.function:
-                    if tool_call.function.name:
-                        pending_tool_calls[index]["name"] += tool_call.function.name
-                    if tool_call.function.arguments:
-                        pending_tool_calls[index]["args"] += tool_call.function.arguments
 
         if delta.content:
             text = delta.content

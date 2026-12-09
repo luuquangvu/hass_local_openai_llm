@@ -13,14 +13,14 @@ This repository is a specialized fork of the original [Local OpenAI LLM](https:/
 - **Completely Free & No API Key**: Access powerful Google Gemini models for free as a drop-in OpenAI replacement. No Google Cloud project or official API key required (powered by [Gemini-FastAPI](https://github.com/luuquangvu/ha-addons)).
 - **Native Home Assistant Integration**: Deeply integrated with Assist, supporting tool calling (intent handling), image inputs for AI tasks, and temperature tuning.
 - **Manual Prompt Control**: Take full control of system instructions with Jinja2 template support for precise response shaping and personality.
-- **Image Generation**: Integrated support for generating images directly through the conversation agent or dedicated services.
+- **Image Generation**: Integrated support for generating images through AI Task actions (`ai_task.generate_image`).
 - **Announcement-Ready Output**: Built-in emoji stripping, Markdown emphasis cleanup, and LaTeX removal to ensure clear, high-quality TTS announcements.
 
 ---
 
 ## Prerequisites
 
-- **Home Assistant** with [HACS](https://hacs.xyz/) installed.
+- **Home Assistant 2026.11 or newer** with [HACS](https://hacs.xyz/) installed.
 - **Gemini-FastAPI Server**: [Available here](https://github.com/luuquangvu/ha-addons) (recommended for seamless Gemini access).
 - **Gemini Credentials**: Valid `__Secure-1PSID` and `__Secure-1PSIDTS` cookies (required by your Gemini-FastAPI instance).
 
@@ -54,6 +54,8 @@ This repository is a specialized fork of the original [Local OpenAI LLM](https:/
    - **Server URL**: The full endpoint (e.g., `http://127.0.0.1:8000/v1`). **Note:** Must include the `/v1` suffix.
    - **API Key**: Optional (use the API key if configured in your Gemini-FastAPI `config.yaml`).
 4. Follow the setup wizard to create **Conversation Agents** or **AI Tasks**.
+
+> **Note:** The server does not have to expose `/v1/models`. If model listing is unavailable, you can still type a custom model name in the model selector when configuring conversation agents or AI tasks.
 
 ---
 

@@ -5,11 +5,11 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.httpx_client import get_async_client
-from openai import AsyncOpenAI, AuthenticationError, OpenAIError
+from openai import AsyncOpenAI, AuthenticationError, NotFoundError, OpenAIError
 
-from .const import LOGGER, TIMEOUT, LocalAiConfigKey
+from .const import API_KEY_PLACEHOLDER, LOGGER, TIMEOUT, LocalAiConfigKey
 
 
 def _preload_openai_resources(client: AsyncOpenAI) -> None:
@@ -30,7 +30,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LocalAiConfigEntry) -> b
     )
     client = AsyncOpenAI(
         base_url=entry.data[LocalAiConfigKey.BASE_URL],
-        api_key=entry.data.get(CONF_API_KEY, ""),
+        api_key=entry.data.get(CONF_API_KEY) or API_KEY_PLACEHOLDER,
         http_client=get_async_client(hass),
     )
 
@@ -39,12 +39,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: LocalAiConfigEntry) -> b
 
     try:
         LOGGER.debug("Verifying connection by listing models...")
-        async for model in client.with_options(timeout=TIMEOUT).models.list():
-            LOGGER.debug("Successfully connected. Found at least one model: %s", model.id)
+        async for _ in client.with_options(timeout=TIMEOUT).models.list():
+            LOGGER.debug("Successfully connected. Found at least one model available")
             break
     except AuthenticationError as err:
-        LOGGER.error("Invalid API key: %s", err)
-        raise ConfigEntryError("Invalid API key") from err
+        LOGGER.error("Authentication with the configured server failed")
+        raise ConfigEntryAuthFailed("Invalid API key") from err
+    except NotFoundError:
+        LOGGER.warning("The server does not expose the models endpoint; skipping model validation")
     except OpenAIError as err:
         LOGGER.warning("Connection to API failed, will retry: %s", err)
         raise ConfigEntryNotReady(err) from err

@@ -173,7 +173,6 @@ def format_custom_prompt(
 ) -> str:
     """Format and render custom prompt template with exposed devices and context."""
     devices = get_entities(hass)
-    LOGGER.debug("Exposed devices for prompt: %s", devices)
 
     area: ar.AreaEntry | None = None
     floor: fr.FloorEntry | None = None
@@ -188,13 +187,6 @@ def format_custom_prompt(
                 if area.floor_id:
                     floor_reg = fr.async_get(hass)
                     floor = floor_reg.async_get_floor(area.floor_id)
-
-    LOGGER.debug(
-        "Context for prompt: area=%s, floor=%s, device_name=%s",
-        area,
-        floor,
-        device_name,
-    )
 
     try:
         rendered_prompt = template.Template(
@@ -214,5 +206,4 @@ def format_custom_prompt(
     except TemplateError as err:
         LOGGER.error("Error rendering custom prompt: %s", err)
         raise HomeAssistantError(f"Error rendering custom prompt: {err}") from err
-    LOGGER.debug("Final rendered manual prompt: %s", rendered_prompt)
     return str(rendered_prompt)

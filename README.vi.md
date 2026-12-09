@@ -13,14 +13,14 @@ Repository này là một bản fork đặc biệt từ dự án gốc [Local Op
 - **Hoàn toàn miễn phí & Không cần API Key**: Truy cập các mô hình Google Gemini mạnh mẽ miễn phí như một giải pháp thay thế OpenAI. Không yêu cầu dự án Google Cloud hay API key chính thức (được hỗ trợ bởi [Gemini-FastAPI](https://github.com/luuquangvu/ha-addons)).
 - **Tích hợp Home Assistant gốc**: Tích hợp sâu với **Assist**, hỗ trợ gọi công cụ (tool calling/intent handling), đầu vào hình ảnh cho các tác vụ AI và tùy chỉnh nhiệt độ (temperature).
 - **Kiểm soát Prompt thủ công**: Toàn quyền kiểm soát các hướng dẫn hệ thống (system instructions) với hỗ trợ Jinja2 template để định hình phản hồi và tính cách của AI một cách chính xác.
-- **Tạo hình ảnh**: Tích hợp hỗ trợ tạo hình ảnh trực tiếp thông qua conversation agent hoặc các dịch vụ chuyên dụng.
+- **Tạo hình ảnh**: Tích hợp hỗ trợ tạo hình ảnh thông qua các hành động AI Task (`ai_task.generate_image`).
 - **Đầu ra sẵn sàng cho thông báo**: Tích hợp sẵn tính năng loại bỏ emoji, dọn dẹp ký tự nhấn mạnh Markdown và loại bỏ LaTeX để đảm bảo các thông báo qua TTS (chuyển văn bản thành giọng nói) rõ ràng và chất lượng cao.
 
 ---
 
 ## Điều kiện tiên quyết
 
-- **Home Assistant** đã cài đặt [HACS](https://hacs.xyz/).
+- **Home Assistant 2026.11 trở lên** đã cài đặt [HACS](https://hacs.xyz/).
 - **Gemini-FastAPI Server**: [Tải tại đây](https://github.com/luuquangvu/ha-addons) (khuyên dùng để truy cập Gemini mượt mà nhất).
 - **Thông tin đăng nhập Gemini**: Các cookie `__Secure-1PSID` và `__Secure-1PSIDTS` hợp lệ (yêu cầu bởi instance Gemini-FastAPI của bạn).
 
@@ -54,6 +54,8 @@ Repository này là một bản fork đặc biệt từ dự án gốc [Local Op
    - **Server URL**: Endpoint đầy đủ (ví dụ: `http://127.0.0.1:8000/v1`). **Lưu ý:** Phải bao gồm hậu tố `/v1`.
    - **API Key**: Không bắt buộc (sử dụng API key nếu đã cấu hình trong tệp `config.yaml` của Gemini-FastAPI).
 4. Làm theo trình hướng dẫn để tạo **Conversation Agents** hoặc **AI Tasks**.
+
+> **Lưu ý:** Máy chủ không bắt buộc phải cung cấp `/v1/models`. Nếu không thể liệt kê mô hình, bạn vẫn có thể nhập tên mô hình tùy chỉnh trong bộ chọn mô hình khi cấu hình conversation agent hoặc AI task.
 
 ---
 
